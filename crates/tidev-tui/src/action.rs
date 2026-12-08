@@ -164,6 +164,7 @@ pub(crate) enum SettingKey {
     SubagentEnabled,
     CollapseThinking,
     CollapseDiffs,
+    EditMode,
     SendWhileBusy,
     FastMode,
     RightSidebarVisible,

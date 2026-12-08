@@ -43,12 +43,8 @@ pub fn has_privilege_escalation(command: &str) -> bool {
         }
     }
 
-    // Also check for `su -c` pattern where -c is separate or joined
-    if command_lower.contains("su -c") || command_lower.contains("su -c") {
-        return true;
-    }
-
-    false
+    // The joined `su -c` spelling never appears as a token; check it here.
+    command_lower.contains("su -c")
 }
 
 /// Wrap a shell command so that `sudo` invocations use `sudo -A` with

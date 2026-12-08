@@ -12,9 +12,7 @@ async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 diffy = "0.5"
 dirs = "7"
-glob = "0.3"
 globset = "0.4"
-grep = "0.4"
 html2md = { package = "fast_html2md", version = "0.0.63", default-features = false, features = [
     "rewriter",
     "ignore_cookies",
@@ -37,6 +35,35 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 strsim = "0.11"
+xxhash-rust = { version = "0.8", features = ["xxh32", "xxh64"] }
+parking_lot = "0.12"
+thiserror = "2"
+
+xutf = "2.4.1"
+phf = { version = "0.14", features = ["macros"] }
+ast-grep-core = { version = "0.41", default-features = false, features = ["tree-sitter"] }
+tree-sitter = "0.26"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-diff = "0.1"
+tree-sitter-go = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-md = "0.5"
+tree-sitter-python = "0.25"
+tree-sitter-regex = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-typescript = "0.23"
+tree-sitter-yaml = "0.7"
+tree-sitter-elisp = "1.7.2"
+tree-sitter-fortran = "0.6.0"
+tree-sitter-ruby = "0.23"
+tree-sitter-swift = "0.7"
 tempfile = "3"
 tokio = { version = "1", features = ["process", "io-std", "io-util", "macros", "time", "sync"] }
 tokio-util = "0.7"
@@ -54,3 +81,8 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[features]
+default = ["wasm"]
+wasm = ["tree-sitter/wasm"]

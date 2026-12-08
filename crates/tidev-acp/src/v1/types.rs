@@ -27,7 +27,7 @@ pub fn tool_title(tc: &ToolCall) -> String {
             }
         }
         Some("write") => {
-            let path = s("file_path").unwrap_or_default();
+            let path = s("file_path").or_else(|| s("path")).unwrap_or_default();
             if path.is_empty() {
                 "Write file".into()
             } else {
@@ -35,7 +35,7 @@ pub fn tool_title(tc: &ToolCall) -> String {
             }
         }
         Some("edit") => {
-            let path = s("file_path").unwrap_or_default();
+            let path = s("file_path").or_else(|| s("path")).unwrap_or_default();
             if path.is_empty() {
                 "Edit file".into()
             } else {
@@ -197,8 +197,8 @@ pub fn parse_unified_diff(patch: &str) -> (String, String) {
 
 /// Convert a [`ToolExecutionResult`] into `Diff` content items.
 ///
-/// - `write` / `edit`: single `Diff` from `metadata.diff` and `metadata.filepath`.
-/// - `apply_patch`: one `Diff` per entry in `metadata.file_changes`.
+/// - `write`: single `Diff` from `metadata.diff` and `metadata.filepath`.
+/// - `edit` / `apply_patch`: one `Diff` per entry in `metadata.file_changes`.
 pub fn tidev_result_to_diff_content(
     tool_call: &ToolCall,
     result: &ToolExecutionResult,
@@ -209,7 +209,7 @@ pub fn tidev_result_to_diff_content(
     };
 
     match canonical {
-        "write" | "edit" => {
+        "write" => {
             let diff_str = match &result.metadata.diff {
                 Some(d) => d,
                 None => return vec![],
@@ -220,7 +220,7 @@ pub fn tidev_result_to_diff_content(
                 acp::Diff::new(path, new_text).old_text(old_text),
             )]
         }
-        "apply_patch" => result
+        "edit" | "apply_patch" => result
             .metadata
             .file_changes
             .iter()
@@ -328,6 +328,7 @@ pub fn tidev_tool_result_to_acp_content(result: &ToolExecutionResult) -> Vec<acp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tidev_llm::message::FileChangeInfo;
 
     fn make_tc(name: &str, args: &str) -> ToolCall {
         ToolCall {
@@ -578,8 +579,11 @@ mod tests {
 +bar
 ";
         let mut result = make_result("Edit src/lib.rs");
-        result.metadata.diff = Some(patch.into());
-        result.metadata.filepath = Some("src/lib.rs".into());
+        result.metadata.file_changes = vec![FileChangeInfo {
+            path: "src/lib.rs".into(),
+            diff: Some(patch.into()),
+            operation: "edit".into(),
+        }];
 
         let content = tidev_result_to_diff_content(&tc, &result);
         assert_eq!(content.len(), 1);

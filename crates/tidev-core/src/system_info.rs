@@ -95,19 +95,15 @@ fn detect_os_type() -> OsType {
 }
 
 fn detect_wsl() -> bool {
-    if std::env::var("WSL_DISTRO_NAME").is_ok() {
-        return true;
-    }
-
     #[cfg(target_os = "linux")]
-    {
-        if let Ok(version) = std::fs::read_to_string("/proc/version") {
-            let version = version.to_lowercase();
-            return version.contains("microsoft") || version.contains("wsl");
-        }
-    }
+    let proc_wsl = std::fs::read_to_string("/proc/version").is_ok_and(|v| {
+        let v = v.to_lowercase();
+        v.contains("microsoft") || v.contains("wsl")
+    });
+    #[cfg(not(target_os = "linux"))]
+    let proc_wsl = false;
 
-    false
+    std::env::var("WSL_DISTRO_NAME").is_ok() || proc_wsl
 }
 
 fn detect_ssh() -> bool {

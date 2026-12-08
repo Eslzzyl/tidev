@@ -448,6 +448,33 @@ impl Default for UiConfig {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EditConfig {
+    /// Edit tool mode: `replace`, `patch`, `apply_patch`, `hashline`,
+    /// `sloppy`, or `none`. Defaults to `hashline`; `none` removes the edit
+    /// tool. Mirrors omp's `edit.mode`.
+    #[serde(default = "default_edit_mode")]
+    pub mode: String,
+    /// Model pattern → mode variant; the longest pattern occurring in the
+    /// model string wins (case-insensitive). Mirrors omp's
+    /// `edit.modelVariants`.
+    #[serde(default)]
+    pub model_variants: BTreeMap<String, String>,
+}
+
+fn default_edit_mode() -> String {
+    "hashline".to_string()
+}
+
+impl Default for EditConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_edit_mode(),
+            model_variants: BTreeMap::new(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // AppConfig
 // ---------------------------------------------------------------------------
@@ -468,6 +495,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default)]
     pub ui: UiConfig,
+    #[serde(default)]
+    pub edit: EditConfig,
     #[serde(default)]
     pub logging: LogConfig,
     #[serde(
@@ -613,6 +642,7 @@ impl Default for AppConfig {
             default_thinking_level: String::new(),
             theme: "dark".to_string(),
             ui: UiConfig::default(),
+            edit: EditConfig::default(),
             logging: LogConfig::default(),
             providers: BTreeMap::new(),
             instructions: Vec::new(),
@@ -1382,7 +1412,7 @@ mod tests {
     #[test]
     fn app_config_uses_bundled_provider_ids() {
         let config = AppConfig::default();
-        assert!(config.provider_ids().contains(&"deepseek".to_string()));
+        assert!(config.provider_ids().iter().any(|i| i == "deepseek"));
         assert_eq!(
             config.provider_source("deepseek"),
             Some(ProviderSource::Bundled)

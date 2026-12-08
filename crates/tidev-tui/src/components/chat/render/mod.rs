@@ -28,6 +28,7 @@ use ratatui::prelude::{Frame, Style};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui_image::sliced::SignedPosition;
+use tidev_tools::builtin::edit::PreviewBatch;
 use uuid::Uuid;
 
 use blocks::messages_text;
@@ -70,6 +71,8 @@ pub(crate) struct RenderContext<'a> {
     pub default_collapse_diffs: bool,
     pub message_app_data: Option<&'a HashMap<Uuid, tidev_core::MessageAppData>>,
     pub reasoning_displays: &'a HashMap<Uuid, ReasoningDisplay>,
+    /// Latest streaming edit-preview batches, keyed by tool-call id.
+    pub edit_previews: &'a HashMap<String, PreviewBatch>,
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +154,7 @@ pub(crate) fn render_messages(
         default_collapse_diffs,
         message_app_data: Some(&chat_context.message_app_data),
         reasoning_displays: &chat_context.reasoning_display,
+        edit_previews: &chat_context.edit_previews,
     };
 
     let output = messages_text(
@@ -277,6 +281,9 @@ mod tests {
     static EMPTY_REASONING_DISPLAYS: std::sync::LazyLock<HashMap<Uuid, ReasoningDisplay>> =
         std::sync::LazyLock::new(HashMap::new);
 
+    static EMPTY_EDIT_PREVIEWS: std::sync::LazyLock<HashMap<String, PreviewBatch>> =
+        std::sync::LazyLock::new(HashMap::new);
+
     fn user_msg(content: &str, id: u128) -> Message {
         let mut msg = Message::new(MessageRole::User, content);
         msg.id = Uuid::from_u128(id);
@@ -348,6 +355,7 @@ mod tests {
             default_collapse_diffs: false,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         }
     }
 

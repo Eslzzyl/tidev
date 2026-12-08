@@ -10,8 +10,21 @@ use crate::utils::strip_system_reminder_tags;
 impl App {
     /// Handle a backend event from the agent loop (streaming, tool results, etc.).
     pub(crate) fn handle_backend_event(&mut self, event: BackendEvent) {
+        // Keep the edit-preview config in sync so ToolCallUpdated events can
+        // drive the progressive diff preview with the active model's mode.
+        if let BackendEvent::ToolCallUpdated { .. } = &event
+            && let Some(chat) = &mut self.message_list
+        {
+            let model = self.runtime.active_model().clone();
+            if let Some(mode) =
+                tidev_core::edit_mode::resolve_edit_mode(&self.runtime.config().edit, &model)
+            {
+                chat.set_edit_preview_config(mode, self.runtime.workspace_root());
+            }
+        }
+
         // Forward to MessageList for all chat-related events.
-        if let Some(ref mut chat) = self.message_list {
+        if let Some(chat) = &mut self.message_list {
             chat.handle_backend_event(&event);
         }
 

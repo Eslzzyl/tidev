@@ -159,6 +159,20 @@ v1 不提供通用 SubagentHost trait，也不让 AgentRuntime 特判 task。
 tidev-tools::builtin::task 只负责参数和 agent type 的基础校验及工具定义，
 不创建 session，也不执行子代理。
 
+## 编辑子系统
+
+`tidev-tools::builtin::edit` 是 omp-edit 的移植：五个模式（replace / patch /
+apply_patch / hashline / sloppy）各实现 `ModeEngine`，共享 `Session`（流式 preview +
+原子 apply）、`EditStore`（快照、标签、剪贴板、no-op 守卫）、`stream_json`、
+`path_policy` 与 `ast` 子集。`write` 保持独立工具。
+
+模式在运行时解析（`tidev-core::edit_mode::resolve_edit_mode`）：env
+`TIDEV_EDIT_MODE` → `edit.model_variants` 最长 pattern → `edit.mode` → hashline
+兼容回落；`none` 移除工具。wire 名：apply_patch 模式为 `apply_patch`，其余为 `edit`。
+
+`ToolRegistry` 按 session 持有 `EditStore`，`ToolContext` 携带 `edit_mode` 与
+`edit_store`；`read` 登记快照并在 `<path>` 输出 `rel#TAG` 供 hashline 锚定。
+
 ## 持久化和请求构造
 
     SQLite SessionMessage

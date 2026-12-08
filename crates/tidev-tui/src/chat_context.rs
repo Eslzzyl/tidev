@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use tidev_core::{MessageAppData, SessionMessage};
 use tidev_llm::message::Message;
+use tidev_tools::builtin::edit::PreviewBatch;
 
 /// Provider-semantic reasoning display data kept separate from the raw
 /// reasoning string that is replayed to the next LLM request.
@@ -41,6 +42,10 @@ pub struct ChatContext {
     pub provider_display_name: String,
     /// UI-only identifier for the currently displayed compaction stream.
     pub(crate) compaction_id: Option<Uuid>,
+    /// Latest streaming edit-preview batch per edit/apply_patch tool call,
+    /// keyed by tool-call id. Filled while the tool's arguments stream in;
+    /// consumed by the TUI progressive-diff rendering.
+    pub edit_previews: HashMap<String, PreviewBatch>,
 }
 
 impl ChatContext {
@@ -67,6 +72,7 @@ impl ChatContext {
             model_display_name,
             provider_display_name,
             compaction_id: None,
+            edit_previews: HashMap::new(),
         }
     }
 
@@ -104,6 +110,7 @@ impl ChatContext {
             model_display_name,
             provider_display_name,
             compaction_id: None,
+            edit_previews: HashMap::new(),
         }
     }
 

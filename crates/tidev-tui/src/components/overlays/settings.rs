@@ -115,6 +115,27 @@ impl SettingsPanel {
                     },
                     SettingItem {
                         setting_type: SettingType::Cycle {
+                            options: vec![
+                                String::from("replace"),
+                                String::from("patch"),
+                                String::from("apply_patch"),
+                                String::from("hashline"),
+                                String::from("sloppy"),
+                                String::from("none"),
+                            ],
+                            selected: match config.edit.mode.as_str() {
+                                "replace" => 0,
+                                "patch" => 1,
+                                "apply_patch" => 2,
+                                "sloppy" => 4,
+                                "none" => 5,
+                                _ => 3,
+                            },
+                        },
+                        key: SettingKey::EditMode,
+                    },
+                    SettingItem {
+                        setting_type: SettingType::Cycle {
                             options: vec![String::from("queue"), String::from("steer")],
                             selected: match config.ui.send_while_busy {
                                 tidev_config::SendWhileBusy::Queue => 0,
@@ -895,6 +916,7 @@ fn setting_name(ui_text: &UiText, key: SettingKey) -> String {
         SettingKey::SendWhileBusy => TextKey::SendWhileBusy,
         SettingKey::FastMode => TextKey::FastMode,
         SettingKey::RightSidebarVisible => TextKey::RightSidebar,
+        SettingKey::EditMode => TextKey::EditMode,
         SettingKey::Language => TextKey::Language,
         SettingKey::NotificationEnabled => TextKey::DesktopNotifications,
         SettingKey::LoggingEnabled => TextKey::LoggingEnabled,
@@ -916,6 +938,7 @@ fn setting_description(ui_text: &UiText, key: SettingKey) -> String {
         SettingKey::SendWhileBusy => TextKey::SettingSendWhileBusyDescription,
         SettingKey::FastMode => TextKey::SettingFastModeDescription,
         SettingKey::RightSidebarVisible => TextKey::SettingRightSidebarDescription,
+        SettingKey::EditMode => TextKey::SettingEditModeDescription,
         SettingKey::Language => TextKey::SettingLanguageDescription,
         SettingKey::NotificationEnabled => TextKey::SettingNotificationsDescription,
         SettingKey::LoggingEnabled => TextKey::SettingLoggingDescription,

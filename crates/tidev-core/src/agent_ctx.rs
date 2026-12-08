@@ -732,6 +732,7 @@ struct CoreToolExecutor {
     cancel: CancellationToken,
     event_tx: AgentEventSender,
     permissions: HashMap<String, (bool, bool)>,
+    model: ActiveModel,
 }
 
 struct CoreCodeModeHost {
@@ -818,6 +819,7 @@ impl CodeModeHost for CoreCodeModeHost {
                 self.mode,
                 approved.allow_outside,
                 approved.sensitive_file_approved,
+                &self.active_model,
                 &self.cancel,
                 None,
                 false,
@@ -917,6 +919,7 @@ impl ToolCallExecutor for CoreToolExecutor {
                 self.mode,
                 allow_outside,
                 sensitive_file_approved,
+                &self.model,
                 &self.cancel,
                 Some(self.event_tx.clone()),
                 !is_read_only(&tool_call.name),
@@ -1469,6 +1472,7 @@ impl AgentContext for CoreContext {
             cancel: self.cancel.clone(),
             event_tx: self.event_bus.agent_sender(),
             permissions,
+            model: self.active_model.clone(),
         });
         let ordinary_results = execute_tool_calls(
             executor,
@@ -2380,10 +2384,7 @@ fn filter_subagent_tools(
             let canonical =
                 tidev_utils::tool_name::canonical_tool_name(name).unwrap_or(name.as_str());
             // Extra safety: never include write tools for read-only agents.
-            if read_only && is_write_tool(canonical) {
-                return false;
-            }
-            true
+            !(read_only && is_write_tool(canonical))
         })
         // Never include the task tool — subagents must not spawn further subagents.
         .filter(|def| {

@@ -31,6 +31,8 @@ pub struct ToolContext<'a> {
     pub auth_store: &'a tidev_config::AuthStore,
     pub event_tx: Option<UnboundedSender<ShellOutput>>,
     pub instruction_sources: Option<Arc<Mutex<Vec<String>>>>,
+    pub edit_mode: crate::builtin::edit::EditMode,
+    pub edit_store: Arc<Mutex<crate::builtin::edit::EditStore>>,
 }
 
 /// Streaming output emitted by the shell tool before the host converts it to
@@ -45,8 +47,8 @@ pub struct ShellOutput {
     pub exit_code: Option<i32>,
 }
 
-pub mod apply_patch;
 pub mod classify;
+pub mod edit;
 pub mod exec;
 pub mod file;
 pub mod search;
@@ -166,7 +168,7 @@ pub async fn execute_tool_call(
 
     match canonical_tool_name(&call.name) {
         // ── File operations ────────────────────────────────────────────
-        Some("read") | Some("write") | Some("edit") | Some("apply_patch") => {
+        Some("read") | Some("write") => {
             let workspace_root = ctx.workspace_root.to_path_buf();
             let config_dir = ctx.config_dir.to_path_buf();
             let call_name = call.name.clone();
@@ -174,6 +176,7 @@ pub async fn execute_tool_call(
             let allow_outside = ctx.allow_outside;
             let sensitive_file_approved = ctx.sensitive_file_approved;
             let instruction_sources = ctx.instruction_sources.clone();
+            let edit_store = ctx.edit_store.clone();
             safe_spawn_blocking_result(move || {
                 file::execute_tool_call(
                     &workspace_root,
@@ -184,9 +187,29 @@ pub async fn execute_tool_call(
                     allow_outside,
                     sensitive_file_approved,
                     instruction_sources,
+                    &edit_store,
                 )
             })
             .await
+        }
+        Some("edit") | Some("apply_patch") => {
+            let workspace_root = ctx.workspace_root.to_path_buf();
+            let call_name = call.name.clone();
+            let edit_mode = ctx.edit_mode;
+            let edit_store = ctx.edit_store.clone();
+            let allow_outside = ctx.allow_outside;
+            let read_only = ctx.read_only;
+            file::execute_edit_call(
+                &workspace_root,
+                &call_name,
+                arguments,
+                edit_mode,
+                &edit_store,
+                allow_outside,
+                read_only,
+            )
+            .await
+            .unwrap_or_else(|error| ToolExecutionResult::new(format!("Error: {error:#}")))
         }
 
         // ── Search operations ──────────────────────────────────────────

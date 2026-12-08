@@ -85,7 +85,7 @@ pub(crate) fn tool_result_content(
     )))];
 
     let canonical = canonical_tool_name(&tool_call.name);
-    if matches!(canonical, Some("write") | Some("edit")) {
+    if canonical == Some("write") {
         if let (Some(diff), Some(path)) = (
             result.metadata.diff.as_deref(),
             result.metadata.filepath.as_deref(),
@@ -95,14 +95,14 @@ pub(crate) fn tool_result_content(
                     .with_patch(acp::DiffPatch::new(diff)),
             ));
         }
-    } else if canonical == Some("apply_patch") {
+    } else if matches!(canonical, Some("edit") | Some("apply_patch")) {
         let changes = result
             .metadata
             .file_changes
             .iter()
             .map(|change| match change.operation.as_str() {
-                "add" => acp::DiffChange::add(absolute_path(&change.path)),
-                "delete" => acp::DiffChange::delete(absolute_path(&change.path)),
+                "add" | "A" => acp::DiffChange::add(absolute_path(&change.path)),
+                "delete" | "D" => acp::DiffChange::delete(absolute_path(&change.path)),
                 _ => acp::DiffChange::modify(absolute_path(&change.path)),
             })
             .collect::<Vec<_>>();

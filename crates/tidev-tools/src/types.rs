@@ -370,7 +370,7 @@ macro_rules! tool_args {
 tool_args! {
     /// Read a file or directory.
     pub struct ReadArgs {
-        file_path: string("Path to read (relative to workspace root, or absolute)"),
+        path: string("Path to read (relative to workspace root, or absolute)"),
         offset: optional_integer("Number of lines to skip from the start (0-indexed)"),
         limit: optional_integer("Maximum number of lines to read"),
     }
@@ -379,38 +379,45 @@ tool_args! {
 tool_args! {
     /// Write a text file.
     pub struct WriteArgs {
-        file_path: string("Path to write (relative to workspace root, or absolute)"),
+        path: string("Path to write (relative to workspace root, or absolute)"),
         content: string("File contents to write"),
     }
 }
 
 tool_args! {
-    /// Edit a file by replacing text.
-    pub struct EditArgs {
-        file_path: string("Path to edit (relative to workspace root, or absolute)"),
-        #[serde(alias = "old_string")]
-        old_text: string("Text to replace; must match exactly"),
-        #[serde(alias = "new_string")]
-        new_text: string("Replacement text"),
+    /// Replace text inside a file.
+    pub struct EditReplaceArgs {
+        path: string("Path to edit (relative to workspace root, or absolute)"),
+        old_string: string("Text to replace; must match exactly"),
+        new_string: string("Replacement text"),
         replace_all: optional_boolean("Replace all matches instead of only the first"),
     }
 }
 
 tool_args! {
-    /// Apply a codex-format patch to one or more files.
-    pub struct ApplyPatchArgs {
-        patch_text: string(r#"The full patch text that describes all changes to be made. Must use the codex patch format:
+    /// One entry of a patch-mode payload.
+    pub struct PatchEditArgs {
+        op: optional_string("Operation: replace (default), move, or delete"),
+        rename: optional_string("New path for a move operation"),
+        diff: optional_string("Unified diff body for this entry"),
+        old_string: optional_string("Text to replace for a replace-style entry"),
+        new_string: optional_string("Replacement text for a replace-style entry"),
+        replace_all: optional_boolean("Replace all matches for a replace-style entry"),
+    }
+}
 
-*** Begin Patch
-[one or more file operations]
-*** End Patch
+tool_args! {
+    /// Apply ordered edit entries to one or more files.
+    pub struct EditPatchArgs {
+        path: string("Path to edit (relative to workspace root, or absolute)"),
+        edits: array(PatchEditArgs, "Ordered edit entries applied in order"),
+    }
+}
 
-File operations:
-  *** Add File: <path>    — create a new file
-  *** Delete File: <path> — delete a file
-  *** Update File: <path> — modify a file (with @@ hunks)
-
-Within hunks, use ' ' (context), '-' (delete), '+' (insert) prefixes."#),
+tool_args! {
+    /// Raw edit payload for the apply_patch, hashline, and sloppy modes.
+    pub struct EditInputArgs {
+        input: string("The full edit payload in the mode's wire format"),
     }
 }
 

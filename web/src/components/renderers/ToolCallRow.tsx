@@ -184,17 +184,21 @@ function summarizeArguments(
   switch (entry.name) {
     case "read":
     case "write":
-    case "edit":
       return relativePath(
         stringArgument(args, "file_path") || stringArgument(args, "path") || t("Unknown"),
         workspaceRoot,
       );
-    case "apply_patch":
+    case "edit":
+    case "apply_patch": {
+      const direct = stringArgument(args, "path") || stringArgument(args, "file_path");
+      if (direct) return relativePath(direct, workspaceRoot);
+      const raw = stringArgument(args, "input") || stringArgument(args, "patch_text");
       return (
-        patchFileChanges(stringArgument(args, "patch_text"), workspaceRoot)
+        patchFileChanges(raw, workspaceRoot)
           .map((change) => change.path)
           .join(t("File change separator")) || t("Patch files")
       );
+    }
     case "grep": {
       const pattern = stringArgument(args, "pattern");
       const path = relativePath(stringArgument(args, "path") || ".", workspaceRoot);
@@ -696,8 +700,21 @@ function inlineFileChanges(
     ];
   }
   if (entry.result) return [];
-  if (entry.name === "apply_patch") {
-    return patchFileChanges(stringArgument(args, "patch_text"), workspaceRoot);
+  if (entry.name === "apply_patch" || entry.name === "edit") {
+    const raw = stringArgument(args, "input") || stringArgument(args, "patch_text");
+    if (raw) return patchFileChanges(raw, workspaceRoot);
+    const path = stringArgument(args, "path") || stringArgument(args, "file_path");
+    return path
+      ? [
+          {
+            path: relativePath(path, workspaceRoot),
+            counts: {
+              additions: textLineCount(stringArgument(args, "new_text")),
+              deletions: textLineCount(stringArgument(args, "old_text")),
+            },
+          },
+        ]
+      : [];
   }
   if (entry.name === "write") {
     const path = stringArgument(args, "file_path") || stringArgument(args, "path");
@@ -706,24 +723,6 @@ function inlineFileChanges(
           {
             path: relativePath(path, workspaceRoot),
             counts: { additions: textLineCount(stringArgument(args, "content")), deletions: 0 },
-          },
-        ]
-      : [];
-  }
-  if (entry.name === "edit") {
-    const path = stringArgument(args, "file_path") || stringArgument(args, "path");
-    return path
-      ? [
-          {
-            path: relativePath(path, workspaceRoot),
-            counts: {
-              additions: textLineCount(
-                stringArgument(args, "new_text") || stringArgument(args, "new_string"),
-              ),
-              deletions: textLineCount(
-                stringArgument(args, "old_text") || stringArgument(args, "old_string"),
-              ),
-            },
           },
         ]
       : [];

@@ -22,6 +22,7 @@ use crate::theme::ThemePalette;
 use ratatui::prelude::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use tidev_llm::message::{Message, ToolCall};
+use tidev_tools::builtin::edit::{FileOp, PreviewBatch};
 use tidev_tools::types::TaskArgs;
 use tidev_utils::path::display_workspace_relative;
 use tidev_utils::tool_name::canonical_tool_name;
@@ -36,11 +37,10 @@ use crate::i18n::{TextKey, UiText};
 use crate::markdown::{WrapOptions, word_wrap_line};
 use crate::utils::expand_tabs;
 
-use diff_summary::{
-    count_lines_in_partial_json, count_patch_changes, partial_patch_file_paths, patch_file_paths,
-    render_diff_summary_lines,
+use diff_summary::{count_lines_in_partial_json, render_diff_summary_lines};
+pub(crate) use diff_summary::{
+    partial_json_string_field, tool_call_arguments_are_complete, tool_result_has_diff,
 };
-pub(crate) use diff_summary::{tool_call_arguments_are_complete, tool_result_has_diff};
 use mcp::render_catalog_result_lines;
 use question::render_question_result_pairs;
 use shell::parse_shell_exit_code;
@@ -88,41 +88,46 @@ pub(crate) fn render_tool_call_with_result(
         && !matches!(canonical_name, "read" | "glob" | "grep")
         && !tool_call_arguments_are_complete(&tool_call.arguments);
 
-    // Precompute line counts for write/edit/patch tools
-    let write_lines = if matches!(canonical_name, "write") && tool_result.is_none() {
+    // Streaming progress: write counts partial `content` lines; edit tools
+    // render the edit engine's progressive diff preview instead.
+    let write_lines = if canonical_name == "write" && tool_result.is_none() {
         count_lines_in_partial_json(&tool_call.arguments, "content")
     } else {
         0
     };
-    let (edit_old_lines, edit_new_lines) =
-        if matches!(canonical_name, "edit") && tool_result.is_none() {
-            (
-                count_lines_in_partial_json(&tool_call.arguments, "old_text").max(
-                    count_lines_in_partial_json(&tool_call.arguments, "old_string"),
-                ),
-                count_lines_in_partial_json(&tool_call.arguments, "new_text").max(
-                    count_lines_in_partial_json(&tool_call.arguments, "new_string"),
-                ),
-            )
-        } else {
-            (0, 0)
-        };
-    let (patch_add_lines, patch_del_lines, patch_file_ops) =
-        if matches!(canonical_name, "apply_patch") && tool_result.is_none() {
-            count_patch_changes(&tool_call.arguments)
-        } else {
-            (0, 0, 0)
-        };
+    let is_edit_tool = matches!(canonical_name, "edit" | "apply_patch");
+    let preview = if is_edit_tool && tool_result.is_none() {
+        ctx.edit_previews.get(&tool_call.id)
+    } else {
+        None
+    };
+    let preview_has_files = preview.is_some_and(|batch| !batch.files.is_empty());
 
-    let is_waiting_result = tool_result.is_none()
-        && is_streaming
-        && matches!(canonical_name, "write" | "edit" | "apply_patch")
-        && match canonical_name {
-            "write" => write_lines > 0,
-            "edit" => edit_old_lines > 0 || edit_new_lines > 0,
-            "apply_patch" => patch_file_ops > 0,
-            _ => false,
-        };
+    let is_waiting_result =
+        tool_result.is_none() && is_streaming && canonical_name == "write" && write_lines > 0;
+
+    // Title paths for edit tools: preview files while arguments stream in,
+    // committed file changes once the result exists.
+    let title_paths: Vec<String> = if is_edit_tool {
+        if let Some(batch) = preview {
+            batch
+                .files
+                .iter()
+                .map(|file| file.display.clone())
+                .collect()
+        } else if let Some(result) = tool_result {
+            result
+                .metadata
+                .file_changes
+                .iter()
+                .map(|change| change.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
 
     // Summary-only tools (read/glob/grep/skill)
     if matches!(canonical_name, "grep" | "glob" | "read" | "skill") {
@@ -202,16 +207,11 @@ pub(crate) fn render_tool_call_with_result(
     let mut lines: Vec<HyperlinkLine> = Vec::new();
     lines.push(HyperlinkLine::new(Line::from("")));
 
-    // For write/edit/apply_patch that have live line count info, skip the
-    // generic "Preparing" state and show title + progress directly.
-    let has_live_progress = match canonical_name {
-        "write" => write_lines > 0,
-        "edit" => edit_old_lines > 0 || edit_new_lines > 0,
-        "apply_patch" => patch_file_ops > 0,
-        _ => false,
-    };
+    // Write with live line-count info skips the generic "Preparing" state;
+    // edit tools show their progressive diff preview instead.
+    let has_live_progress = canonical_name == "write" && write_lines > 0;
 
-    if is_pending && !has_live_progress {
+    if is_pending && !has_live_progress && !preview_has_files {
         // No live progress data yet → show generic preparing state
         let preparing_text = preparing_text_for_tool(canonical_name, &ctx.ui_text);
         lines.push(HyperlinkLine::new(Line::from(vec![
@@ -264,6 +264,7 @@ pub(crate) fn render_tool_call_with_result(
             exit_code,
             ctx.workspace_root,
             result_suffix,
+            &title_paths,
         );
         // Fold indicator on the title (▼ expanded), mirroring thinking. Only
         // shown when the result actually carries a diff to toggle.
@@ -282,62 +283,21 @@ pub(crate) fn render_tool_call_with_result(
         return (Vec::new(), Vec::new());
     }
 
-    // Show live progress during streaming or waiting for write/edit
-    if (is_pending && has_live_progress) || is_waiting_result {
-        let progress_text = match canonical_name {
-            "write" if write_lines > 0 => ctx.ui_text.text_with_value(
-                TextKey::WritingLines,
-                "count",
-                &write_lines.to_string(),
-            ),
-            "edit" if edit_old_lines > 0 && edit_new_lines > 0 => ctx.ui_text.text_with_values(
-                TextKey::ReplacingLines,
-                &[
-                    ("old", &edit_old_lines.to_string()),
-                    ("new", &edit_new_lines.to_string()),
-                ],
-            ),
-            "edit" if edit_old_lines > 0 => ctx.ui_text.text_with_values(
-                TextKey::ReplacingLines,
-                &[("old", &edit_old_lines.to_string()), ("new", "0")],
-            ),
-            "edit" if edit_new_lines > 0 => ctx.ui_text.text_with_values(
-                TextKey::ReplacingLines,
-                &[("old", "0"), ("new", &edit_new_lines.to_string())],
-            ),
-            "apply_patch" if patch_file_ops > 0 => {
-                let mut parts = vec![];
-                if patch_add_lines > 0 {
-                    parts.push(format!("+{}", patch_add_lines));
-                }
-                if patch_del_lines > 0 {
-                    parts.push(format!("-{}", patch_del_lines));
-                }
-                let change_summary = if parts.is_empty() {
-                    String::new()
-                } else {
-                    ctx.ui_text
-                        .text_with_value(TextKey::PatchChanges, "changes", &parts.join(" "))
-                };
-                ctx.ui_text.text_with_values(
-                    TextKey::ApplyingPatch,
-                    &[
-                        (
-                            "files",
-                            &if patch_file_ops == 1 {
-                                ctx.ui_text
-                                    .text_with_count(TextKey::FileCountOne, patch_file_ops)
-                            } else {
-                                ctx.ui_text
-                                    .text_with_count(TextKey::FileCount, patch_file_ops)
-                            },
-                        ),
-                        ("changes", &change_summary),
-                    ],
-                )
-            }
-            _ => unreachable!(),
-        };
+    // Show the progressive edit preview, or write's live line count.
+    if preview_has_files {
+        if let Some(batch) = preview {
+            lines.push(HyperlinkLine::new(Line::from("")));
+            lines.extend(render_edit_preview_lines(
+                batch,
+                content_width,
+                palette,
+                &ctx.ui_text,
+            ));
+        }
+    } else if (is_pending && has_live_progress) || is_waiting_result {
+        let progress_text =
+            ctx.ui_text
+                .text_with_value(TextKey::WritingLines, "count", &write_lines.to_string());
         lines.push(HyperlinkLine::new(Line::from(vec![
             Span::styled(
                 format!("{} ", ctx.spinner),
@@ -363,6 +323,7 @@ pub(crate) fn render_tool_call_with_result(
 // Tool-type-specific title/command rendering
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn render_tool_call_lines(
     tool_call: &ToolCall,
     content_width: usize,
@@ -371,6 +332,7 @@ fn render_tool_call_lines(
     exit_code: Option<i32>,
     workspace_root: &Path,
     result_suffix: Option<String>,
+    title_paths: &[String],
 ) -> Vec<Line<'static>> {
     let parsed = serde_json::from_str::<serde_json::Value>(&tool_call.arguments).ok();
 
@@ -475,7 +437,9 @@ fn render_tool_call_lines(
             }
         }
         "write" => {
-            let path = string_field("file_path").unwrap_or_else(|| ui_text.text(TextKey::File));
+            let path = string_field("path")
+                .or_else(|| string_field("file_path"))
+                .unwrap_or_else(|| ui_text.text(TextKey::File));
             let rel = display_workspace_relative(workspace_root, Path::new(&path));
             lines.extend(wrap_tool_title(
                 Line::from(vec![
@@ -494,22 +458,36 @@ fn render_tool_call_lines(
                 "      ",
             ));
         }
-        "edit" => {
-            let path = string_field("file_path").unwrap_or_else(|| ui_text.text(TextKey::File));
-            let rel = display_workspace_relative(workspace_root, Path::new(&path));
+        "edit" | "apply_patch" => {
+            // Title paths: streamed preview files, committed file changes,
+            // or the top-level `path` argument of replace/patch modes.
+            let mut paths: Vec<String> = title_paths.to_vec();
+            if paths.is_empty()
+                && let Some(path) = string_field("path").or_else(|| string_field("file_path"))
+            {
+                paths.push(path);
+            }
+            let label = if canonical_name == "apply_patch" {
+                ui_text.text(TextKey::Diff)
+            } else {
+                ui_text.text(TextKey::Edit)
+            };
+            let title = match paths.as_slice() {
+                [] => label,
+                [path] => {
+                    let rel = display_workspace_relative(workspace_root, Path::new(path));
+                    format!("{label} {rel}")
+                }
+                many => format!(
+                    "{label} {}",
+                    ui_text.text_with_count(TextKey::DiffFiles, many.len())
+                ),
+            };
             lines.extend(wrap_tool_title(
-                Line::from(vec![
-                    Span::styled(
-                        format!("{} ", ui_text.text(TextKey::Edit)),
-                        Style::default().fg(palette.accent_soft),
-                    ),
-                    Span::styled(
-                        rel,
-                        Style::default()
-                            .fg(palette.text)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]),
+                Line::from(vec![Span::styled(
+                    title,
+                    Style::default().fg(palette.accent_soft),
+                )]),
                 content_width,
                 "      ",
             ));
@@ -634,34 +612,6 @@ fn render_tool_call_lines(
                 Line::from(title_spans),
                 content_width,
                 "                    ",
-            ));
-        }
-        "apply_patch" => {
-            let file_paths = string_field("patch_text")
-                .map(|patch_text| patch_file_paths(&patch_text))
-                .unwrap_or_else(|| partial_patch_file_paths(&tool_call.arguments));
-            let title = if file_paths.is_empty() {
-                ui_text.text(TextKey::Diff)
-            } else if file_paths.len() == 1 {
-                format!("{} {}", ui_text.text(TextKey::Diff), file_paths[0])
-            } else {
-                format!(
-                    "{} {}",
-                    ui_text.text(TextKey::Diff),
-                    if file_paths.len() == 1 {
-                        ui_text.text_with_count(TextKey::DiffFilesOne, file_paths.len())
-                    } else {
-                        ui_text.text_with_count(TextKey::DiffFiles, file_paths.len())
-                    }
-                )
-            };
-            lines.extend(wrap_tool_title(
-                Line::from(vec![Span::styled(
-                    title,
-                    Style::default().fg(palette.accent_soft),
-                )]),
-                content_width,
-                "               ",
             ));
         }
         "question" => {
@@ -934,9 +884,11 @@ fn render_tool_result_detail_lines(
         );
     }
 
-    // apply_patch with structured file_changes. Failed patches may still have
-    // committed a prefix, which must remain visible together with the error.
-    if canonical_name == "apply_patch" && !message.metadata.file_changes.is_empty() {
+    // edit/apply_patch with structured file changes: one labelled diff per
+    // file. A failed edit may still have committed a prefix, which must
+    // remain visible together with the error.
+    if matches!(canonical_name, "edit" | "apply_patch") && !message.metadata.file_changes.is_empty()
+    {
         let mut lines = Vec::new();
         let mut regions = Vec::new();
         let mut line_offset = 0usize;
@@ -1129,6 +1081,66 @@ fn render_tool_result_detail_lines(
         exit_code,
         vec![],
     )
+}
+
+/// Render a streamed edit preview as progressive per-file diff lines.
+///
+/// Mirrors the completed card: one label+path row per file followed by its
+/// diff (or the engine error). Files without a diff yet contribute only the
+/// header, so the preview grows as arguments arrive.
+fn render_edit_preview_lines(
+    preview: &PreviewBatch,
+    content_width: usize,
+    palette: ThemePalette,
+    ui_text: &UiText,
+) -> Vec<HyperlinkLine> {
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (index, file) in preview.files.iter().enumerate() {
+        if index > 0 {
+            lines.push(Line::from(""));
+        }
+        let label_key = match file.op {
+            Some(FileOp::Create) => TextKey::Write,
+            Some(FileOp::Delete) => TextKey::Delete,
+            _ => TextKey::Edit,
+        };
+        let mut title_spans = vec![
+            Span::styled(
+                format!("{} ", ui_text.text(label_key)),
+                Style::default().fg(palette.accent_soft),
+            ),
+            Span::styled(
+                file.display.clone(),
+                Style::default()
+                    .fg(palette.text)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some(rename) = &file.rename {
+            title_spans.push(Span::styled(
+                format!(" → {rename}"),
+                Style::default().fg(palette.muted),
+            ));
+        }
+        lines.extend(wrap_tool_title(
+            Line::from(title_spans),
+            content_width,
+            "  ",
+        ));
+
+        if let Some(error) = &file.error {
+            lines.push(Line::from(vec![Span::styled(
+                format!("  {error}"),
+                Style::default().fg(palette.muted),
+            )]));
+        } else if let Some(diff) = &file.diff
+            && let Some((diff_lines, _regions)) =
+                render_unified_diff_text(diff, content_width, palette, 4)
+        {
+            lines.extend(diff_lines);
+        }
+    }
+    lines.into_iter().map(HyperlinkLine::new).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1346,12 +1358,15 @@ mod tests {
     use uuid::Uuid;
 
     use super::diff_summary::{
-        count_diff_section_lines, count_patch_changes, diff_section_file_path,
-        diff_section_operation,
+        count_diff_section_lines, diff_section_file_path, diff_section_operation,
     };
 
     static EMPTY_REASONING_DISPLAYS: std::sync::LazyLock<
         std::collections::HashMap<Uuid, ReasoningDisplay>,
+    > = std::sync::LazyLock::new(std::collections::HashMap::new);
+
+    static EMPTY_EDIT_PREVIEWS: std::sync::LazyLock<
+        std::collections::HashMap<String, PreviewBatch>,
     > = std::sync::LazyLock::new(std::collections::HashMap::new);
 
     fn test_palette() -> ThemePalette {
@@ -1406,6 +1421,7 @@ mod tests {
             default_collapse_diffs: false,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         };
         // Normal read output (no instruction files)
         let normal_output = "\
@@ -1474,42 +1490,6 @@ mod tests {
             !rendered2.contains("<content>"),
             "Should NOT leak content tag"
         );
-    }
-
-    #[test]
-    fn partial_patch_file_paths_extracts_streamed_filename() {
-        let args = r#"{"patch_text":"*** Begin Patch\n*** Update File: src/main.rs"#;
-
-        assert_eq!(partial_patch_file_paths(args), vec!["src/main.rs"]);
-    }
-
-    #[test]
-    fn partial_patch_file_paths_handles_multiple_operations() {
-        let args = r#"{"patch_text":"*** Begin Patch\n*** Add File: src/new.rs\n*** Update File: src/main.rs\n*** Delete File: src/old.rs\n"#;
-
-        assert_eq!(
-            partial_patch_file_paths(args),
-            vec!["src/new.rs", "src/main.rs", "src/old.rs"]
-        );
-    }
-
-    #[test]
-    fn partial_patch_file_paths_ignores_non_patch_arguments() {
-        assert!(partial_patch_file_paths(r#"{"file_path":"src/main.rs"#).is_empty());
-    }
-
-    #[test]
-    fn count_patch_changes_excludes_patch_envelope_from_file_count() {
-        let args = r#"{"patch_text":"*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n+new\n*** End Patch"}"#;
-
-        assert_eq!(count_patch_changes(args), (1, 1, 1));
-    }
-
-    #[test]
-    fn count_patch_changes_counts_only_file_operation_markers() {
-        let args = r#"{"patch_text":"*** Begin Patch\n*** Add File: src/new.rs\n+new\n*** Update File: src/old.rs\n*** Move to: src/moved.rs\n@@\n-old\n+new\n*** End of File\n*** Delete File: src/deleted.rs\n*** End Patch"}"#;
-
-        assert_eq!(count_patch_changes(args), (2, 1, 3));
     }
 
     #[test]
@@ -1592,6 +1572,7 @@ mod tests {
             default_collapse_diffs: true,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         };
 
         let (lines, _regions) =
@@ -1644,6 +1625,7 @@ mod tests {
             default_collapse_diffs: false,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         };
 
         let (lines, _regions) =
@@ -1696,6 +1678,7 @@ mod tests {
             default_collapse_diffs: true,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         };
 
         let (lines, _) =
@@ -1754,6 +1737,7 @@ mod tests {
             default_collapse_diffs: false,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         };
 
         let (lines, _) =
@@ -1824,6 +1808,7 @@ mod tests {
             default_collapse_diffs: false,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         };
 
         let (lines, _) =
@@ -1873,6 +1858,7 @@ mod tests {
             default_collapse_diffs: false,
             message_app_data: None,
             reasoning_displays: &EMPTY_REASONING_DISPLAYS,
+            edit_previews: &EMPTY_EDIT_PREVIEWS,
         };
 
         let (lines, _) =

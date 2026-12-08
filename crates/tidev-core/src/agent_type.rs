@@ -226,7 +226,7 @@ mod tests {
             definition
                 .allowed_tools
                 .as_ref()
-                .is_some_and(|tools| tools.contains(&"grep".to_string()))
+                .is_some_and(|tools| tools.iter().any(|t| t == "grep"))
         );
     }
 

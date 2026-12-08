@@ -93,6 +93,7 @@ pub(crate) struct BuiltinToolAdapter {
     mode: crate::mode::Mode,
     allow_outside: bool,
     sensitive_file_approved: bool,
+    model: tidev_config::auth::ActiveModel,
     cancel: CancellationToken,
     stream_shell: bool,
 }
@@ -109,6 +110,7 @@ impl BuiltinToolAdapter {
         mode: crate::mode::Mode,
         allow_outside: bool,
         sensitive_file_approved: bool,
+        model: tidev_config::auth::ActiveModel,
         cancel: CancellationToken,
         stream_shell: bool,
     ) -> Self {
@@ -122,6 +124,7 @@ impl BuiltinToolAdapter {
             mode,
             allow_outside,
             sensitive_file_approved,
+            model,
             cancel,
             stream_shell,
         }
@@ -152,6 +155,7 @@ impl Tool for BuiltinToolAdapter {
             self.mode,
             self.allow_outside,
             self.sensitive_file_approved,
+            &self.model,
             &self.cancel,
             self.stream_shell.then_some(event_tx),
         )
@@ -168,6 +172,7 @@ async fn execute_host_call(
     mode: crate::mode::Mode,
     allow_outside: bool,
     sensitive_file_approved: bool,
+    model: &tidev_config::auth::ActiveModel,
     cancel: &CancellationToken,
     event_tx: Option<AgentEventSender>,
 ) -> ToolExecutionResult {
@@ -180,6 +185,7 @@ async fn execute_host_call(
                 mode,
                 allow_outside,
                 sensitive_file_approved,
+                model,
                 cancel,
                 None,
             )
@@ -196,6 +202,7 @@ async fn execute_host_call(
             mode,
             allow_outside,
             sensitive_file_approved,
+            model,
             cancel,
             Some(shell_tx),
         )
@@ -215,6 +222,7 @@ pub(crate) async fn execute_builtin_via_agent(
     mode: crate::mode::Mode,
     allow_outside: bool,
     sensitive_file_approved: bool,
+    model: &tidev_config::auth::ActiveModel,
     cancel: &CancellationToken,
     event_tx: Option<AgentEventSender>,
     stream_shell: bool,
@@ -231,6 +239,7 @@ pub(crate) async fn execute_builtin_via_agent(
             mode,
             allow_outside,
             sensitive_file_approved,
+            model,
             cancel,
             if stream_shell { event_tx } else { None },
         )
@@ -246,6 +255,7 @@ pub(crate) async fn execute_builtin_via_agent(
             mode,
             allow_outside,
             sensitive_file_approved,
+            model,
             cancel,
             if stream_shell { event_tx } else { None },
         )
@@ -267,6 +277,7 @@ pub(crate) async fn execute_builtin_via_agent(
         mode,
         allow_outside,
         sensitive_file_approved,
+        model.clone(),
         cancel.clone(),
         stream_shell,
     );

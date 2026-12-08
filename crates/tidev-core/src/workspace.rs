@@ -68,6 +68,7 @@ impl Workspace {
             config.websearch.clone(),
             auth.clone(),
             max_output_bytes,
+            config.edit.clone(),
             mcp_manager.clone(),
             code_mode,
         ));

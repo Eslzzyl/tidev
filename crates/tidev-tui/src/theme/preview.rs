@@ -45,16 +45,12 @@ pub(crate) fn build_preview_lines(
         ),
         Style::default().fg(palette.text).bg(palette.panel_light),
     ));
-    let syntax = def.map_or_else(
-        || {
-            if palette.is_dark {
-                "base16-ocean.dark"
-            } else {
-                "InspiredGitHub"
-            }
-        },
-        |d| d.syntax_theme_key(),
-    );
+    let default_theme = if palette.is_dark {
+        "base16-ocean.dark"
+    } else {
+        "InspiredGitHub"
+    };
+    let syntax = def.map_or(default_theme, |d| d.syntax_theme_key());
     header.push(Span::styled(
         format!(
             "  {}",
@@ -127,8 +123,8 @@ pub(crate) fn build_preview_lines(
             Style::default().fg(palette.muted),
         ));
         if (i + 1) % cols == 0 || i + 1 == entries.len() {
-            out.push(Line::from(row_spans));
-            row_spans = Vec::new();
+            out.push(Line::from(std::mem::take(&mut row_spans)));
+            row_spans.clear();
         } else {
             row_spans.push(Span::raw("  "));
         }

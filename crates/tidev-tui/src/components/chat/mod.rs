@@ -4,6 +4,7 @@
 //! tool call interaction state, subagent tracking, and streaming buffer.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::chat_context::ChatContext;
@@ -15,7 +16,8 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use tidev_core::BackendEvent;
 use tidev_core::Mode as SessionMode;
-use tidev_llm::message::{Message, MessageAttachment};
+use tidev_llm::message::{Message, MessageAttachment, ToolCall};
+use tidev_tools::builtin::edit::{EditMode, EditStore, PathPolicy, Session, SessionConfig};
 use uuid::Uuid;
 
 use crate::action::{Action, ChatAction, OverlayAction, OverlayKind, SessionAction};
@@ -26,7 +28,7 @@ use crate::components::chat::render_cache::{
     MessageRenderCacheEntry, MessageRenderCacheKey, SelectableRegionRange,
 };
 use crate::components::chat::streaming::StreamingBuffer;
-use crate::components::chat::tool::tool_call_arguments_are_complete;
+use crate::components::chat::tool::{partial_json_string_field, tool_call_arguments_are_complete};
 use crate::context::{DrawContext, InitContext, UpdateContext};
 use crate::i18n::{TextKey, UiText};
 use scroll::{ScrollbarDrag, compute_scrollbar_rect};
@@ -37,6 +39,50 @@ use tidev_utils::tool_name::canonical_tool_name;
 struct RunningToolInfo {
     tool_call_id: String,
     tool_name: String,
+}
+
+/// Streaming edit-preview session for one edit/apply_patch tool call:
+/// accumulates the tool call's arguments and produces progressive diffs.
+struct EditFeed {
+    mode: EditMode,
+    workspace_root: PathBuf,
+    session: Session,
+    /// Length of the payload already pushed into the session.
+    fed: usize,
+}
+
+impl EditFeed {
+    fn new(mode: &EditMode, workspace_root: &Path) -> Self {
+        let raw_input = matches!(
+            mode,
+            EditMode::ApplyPatch | EditMode::Hashline | EditMode::Sloppy
+        );
+        Self {
+            mode: *mode,
+            workspace_root: workspace_root.to_path_buf(),
+            session: Session::new(
+                SessionConfig {
+                    mode: *mode,
+                    policy: PathPolicy {
+                        cwd: workspace_root.to_path_buf(),
+                        home_dir: workspace_root.to_path_buf(),
+                        url_schemes: Vec::new(),
+                        url_alias_schemes: Vec::new(),
+                        plan_writable_roots: Vec::new(),
+                        plan_active: false,
+                        block_auto_generated: true,
+                    },
+                    allow_fuzzy: true,
+                    fuzzy_threshold: 0.9,
+                    enforce_seen_lines: true,
+                    max_columns: 0,
+                    raw_input,
+                },
+                EditStore::default(),
+            ),
+            fed: 0,
+        }
+    }
 }
 
 pub(crate) mod layout_index;
@@ -110,6 +156,12 @@ pub(crate) struct MessageList {
     // ── Running tool tracking (non-subagent tools) ──
     running_tools: Vec<RunningToolInfo>,
 
+    /// Edit-preview config resolved from the active model (app-synced on
+    /// every tool-call update so mode changes take effect immediately).
+    edit_preview_config: Option<(EditMode, PathBuf)>,
+    /// One streaming edit session per edit/apply_patch tool call.
+    edit_feeds: HashMap<String, EditFeed>,
+
     // ── Retrying hint (persistent inline display) ──
     // Carries the session_id that owns the hint so stream activity from
     // other sessions never clears it (and vice versa).
@@ -160,12 +212,20 @@ impl MessageList {
             inline_subagent_card_bounds: Vec::new(),
             running_tools: Vec::new(),
             retrying_hint: None,
+            edit_preview_config: None,
+            edit_feeds: HashMap::new(),
             image_badge_bounds: Vec::new(),
             dirty: true,
             cancelled: false,
             pending_interruption_notice: false,
             ui_text: UiText::from_preference("en-US"),
         }
+    }
+
+    /// Sync the edit-preview session config (the app calls this on every
+    /// tool-call update so mode changes take effect immediately).
+    pub fn set_edit_preview_config(&mut self, mode: EditMode, workspace_root: &Path) {
+        self.edit_preview_config = Some((mode, workspace_root.to_path_buf()));
     }
 
     /// Access the currently active chat context (public for app.rs).
@@ -943,6 +1003,13 @@ impl MessageList {
                 // in Step 0 above, before chat_context routing, so that
                 // nested subagents are tracked even when this session's
                 // chat_context hasn't been created yet.
+                // Feed the streaming edit-preview session (progressive diff).
+                feed_edit_preview(
+                    self.edit_preview_config.as_ref(),
+                    &mut self.edit_feeds,
+                    chat_context,
+                    tool_call,
+                );
             }
             BackendEvent::ToolCompleted {
                 tool_call,
@@ -950,6 +1017,10 @@ impl MessageList {
                 child_session_id,
                 ..
             } => {
+                // Dispose the streaming edit-preview feed for this call.
+                self.edit_feeds.remove(&tool_call.id);
+                chat_context.edit_previews.remove(&tool_call.id);
+
                 if tool_call.name == "shell" {
                     // Shell output was streamed via ShellOutput — find and finalize
                     // the existing streaming Tool message instead of creating a new one.
@@ -1850,6 +1921,57 @@ fn extract_subagent_type(arguments: &str) -> String {
                 .and_then(|t| t.as_str().map(|s| s.to_string()))
         })
         .unwrap_or_default()
+}
+
+/// Feed one edit/apply_patch tool call's cumulative arguments into its
+/// streaming edit session and store the latest preview batch.
+///
+/// One session per tool call; recreated when the resolved edit mode or
+/// workspace root changes. Arguments arrive as cumulative snapshots, so
+/// only the unseen suffix is pushed.
+fn feed_edit_preview(
+    config: Option<&(EditMode, PathBuf)>,
+    feeds: &mut HashMap<String, EditFeed>,
+    chat_context: &mut ChatContext,
+    tool_call: &ToolCall,
+) {
+    let canonical = canonical_tool_name(&tool_call.name).unwrap_or(&tool_call.name);
+    if !matches!(canonical, "edit" | "apply_patch") {
+        return;
+    }
+    let Some((mode, workspace_root)) = config else {
+        return;
+    };
+    if feeds
+        .get(&tool_call.id)
+        .is_some_and(|feed| feed.mode != *mode || feed.workspace_root != *workspace_root)
+    {
+        feeds.remove(&tool_call.id);
+    }
+    if !feeds.contains_key(&tool_call.id) {
+        feeds.insert(tool_call.id.clone(), EditFeed::new(mode, workspace_root));
+    }
+    let feed = feeds.get_mut(&tool_call.id).expect("feed just created");
+    let payload = if feed.session.config().raw_input {
+        // Raw modes buffer the wire payload verbatim: the `input` field.
+        partial_json_string_field(&tool_call.arguments, "input").unwrap_or_default()
+    } else {
+        tool_call.arguments.clone()
+    };
+    if payload.len() < feed.fed {
+        // Arguments rewound (provider resend): restart the feed on the next
+        // event.
+        feeds.remove(&tool_call.id);
+        return;
+    }
+    if payload.len() > feed.fed {
+        feed.session.push(&payload[feed.fed..]);
+        feed.fed = payload.len();
+    }
+    let batch = feed.session.preview();
+    chat_context
+        .edit_previews
+        .insert(tool_call.id.clone(), batch);
 }
 
 /// Infer a human-readable subagent status from a child-session [BackendEvent].

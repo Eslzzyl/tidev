@@ -6,6 +6,7 @@ pub mod approval;
 pub mod attachment;
 pub mod backend_event;
 pub mod codex_auth;
+pub mod edit_mode;
 mod event_hub;
 pub mod git;
 mod image;

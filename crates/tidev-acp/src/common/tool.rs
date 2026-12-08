@@ -18,11 +18,11 @@ pub(crate) fn tool_title(tc: &ToolCall) -> String {
             Some(path) if !path.is_empty() => format!("Read {path}"),
             _ => "Read file".to_string(),
         },
-        Some("write") => match string_arg("file_path") {
+        Some("write") => match string_arg("file_path").or_else(|| string_arg("path")) {
             Some(path) if !path.is_empty() => format!("Write {path}"),
             _ => "Write file".to_string(),
         },
-        Some("edit") => match string_arg("file_path") {
+        Some("edit") => match string_arg("file_path").or_else(|| string_arg("path")) {
             Some(path) if !path.is_empty() => format!("Edit {path}"),
             _ => "Edit file".to_string(),
         },

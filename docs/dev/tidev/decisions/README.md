@@ -14,3 +14,4 @@
 | [D-008](decisions/D-008-cancellation.md) | 取消机制设计 | ✅ 已定案 |
 | [D-009](decisions/D-009-skip-file-read-tracker.md) | FileReadTracker 不纳入重写 | ✅ 已定案 |
 | [D-010](decisions/D-010-git-panel.md) | Git 面板的数据边界 | ✅ 已采用 |
+| [D-011](decisions/D-011-edit-modes.md) | 统一编辑工具与模式解析 | ✅ 已落地 |

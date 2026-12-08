@@ -68,9 +68,17 @@ pub(super) fn render_diff_summary_lines(
         ));
     }
 
-    // Structured per-file changes (apply_patch): exact paths and operations.
-    if canonical_name == "apply_patch" && !message.metadata.file_changes.is_empty() {
-        lines.extend(build_apply_patch_summary_header(
+    // Structured per-file changes (edit/apply_patch): exact paths and
+    // operations.
+    if matches!(canonical_name, "edit" | "apply_patch") && !message.metadata.file_changes.is_empty()
+    {
+        let summary_label = if canonical_name == "apply_patch" {
+            ui_text.text(TextKey::ApplyPatchSummary)
+        } else {
+            ui_text.text(TextKey::Edit)
+        };
+        lines.extend(build_diff_summary_header(
+            &summary_label,
             message.metadata.file_changes.len(),
             palette,
             content_width,
@@ -177,9 +185,10 @@ fn push_diff_summary_line(
     *is_first = false;
 }
 
-/// Build the collapsed apply_patch header. The tool identity is shown once
-/// here; individual rows below only describe the file operation.
-fn build_apply_patch_summary_header(
+/// Build the collapsed edit/apply_patch header. The tool identity is shown
+/// once here; individual rows below only describe the file operation.
+fn build_diff_summary_header(
+    label: &str,
     file_count: usize,
     palette: ThemePalette,
     content_width: usize,
@@ -188,7 +197,7 @@ fn build_apply_patch_summary_header(
     wrap_tool_title(
         Line::from(vec![
             Span::styled(
-                format!("{} ", ui_text.text(TextKey::ApplyPatchSummary)),
+                format!("{} ", label),
                 Style::default().fg(palette.accent_soft),
             ),
             Span::styled(
@@ -418,149 +427,52 @@ pub(super) fn count_lines_in_partial_json(args: &str, field: &str) -> usize {
     }
 }
 
-/// Count patch changes (additions, deletions, file operations) from a partial
-/// `patch_text` JSON field. Returns `(additions, deletions, file_ops)`.
-///
-/// This works on incomplete JSON during LLM streaming — it finds the string
-/// value for `"patch_text":` and counts `+` lines, `-` lines, and file
-/// operation markers inside it. Patch envelope and auxiliary markers are not
-/// file operations.
-pub(super) fn count_patch_changes(args: &str) -> (usize, usize, usize) {
-    let key = "\"patch_text\":";
-    let start = match args.find(key) {
-        Some(s) => s,
-        None => return (0, 0, 0),
-    };
+/// Extract the in-progress value of a JSON string field from partial
+/// arguments (works on incomplete JSON during streaming).
+pub(crate) fn partial_json_string_field(args: &str, field: &str) -> Option<String> {
+    let key = format!("\"{}\":", field);
+    let start = args.find(&key)?;
     let after_colon = &args[start + key.len()..];
     let value_start = after_colon.trim_start();
     if !value_start.starts_with('"') {
-        return (0, 0, 0);
+        return None;
     }
-    let rest = &value_start[1..]; // skip opening quote
+    let rest = &value_start[1..];
 
+    // Single pass: decode JSON escapes until the closing quote. An
+    // unterminated string (stream still arriving) returns what has landed.
+    let mut out = String::new();
     let mut i = 0usize;
-    let mut adds = 0usize;
-    let mut dels = 0usize;
-    let mut ops = 0usize;
     let bytes = rest.as_bytes();
-    let mut line_start = true;
-    let mut was_cr = false; // track \r for \r\n sequences
-
     while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            // JSON escape: check for \n (which represents a literal newline
-            // in JSON), then process the decoded line.
-            if i + 1 < bytes.len() && bytes[i + 1] == b'n' {
-                line_start = true;
-            }
-            // Skip other escapes like \\, \", \t, etc.
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            // Unescaped quote = end of value (or nested JSON — skip)
-            break;
-        }
-        if bytes[i] == b'\r' {
-            was_cr = true;
-            line_start = true;
-            i += 1;
-            continue;
-        }
-        if bytes[i] == b'\n' {
-            was_cr = false;
-            line_start = true;
-            i += 1;
-            continue;
-        }
-        if line_start && !was_cr {
-            match bytes[i] {
-                b'+' => adds += 1,
-                b'-' => dels += 1,
-                b'*' if bytes[i..].starts_with(b"*** Add File: ")
-                    || bytes[i..].starts_with(b"*** Update File: ")
-                    || bytes[i..].starts_with(b"*** Delete File: ") =>
-                {
-                    ops += 1;
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => {
+                match bytes[i + 1] {
+                    b'n' => out.push('\n'),
+                    b't' => out.push('\t'),
+                    b'r' => out.push('\r'),
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'u' if i + 6 <= rest.len()
+                        && u32::from_str_radix(&rest[i + 2..i + 6], 16).is_ok() =>
+                    {
+                        let cp = u32::from_str_radix(&rest[i + 2..i + 6], 16).unwrap_or(0xfffd);
+                        out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                        i += 4;
+                    }
+                    other => out.push(other as char),
                 }
-                _ => {}
+                i += 2;
             }
-        }
-        if bytes[i] == b'\n' || bytes[i] == b'\r' {
-            // handled above
-        } else {
-            line_start = false;
-        }
-        was_cr = false;
-        i += 1;
-    }
-
-    (adds, dels, ops)
-}
-
-/// Extract file paths from completed or partially streamed `patch_text` input.
-///
-/// The tool arguments are JSON, so `patch_text` commonly arrives with newline
-/// escapes while the overall JSON object is still incomplete. Decode only the
-/// string value that has arrived so the patch title can update immediately.
-pub(super) fn partial_patch_file_paths(args: &str) -> Vec<String> {
-    const KEY: &str = "\"patch_text\":";
-
-    let Some(start) = args.find(KEY) else {
-        return Vec::new();
-    };
-    let value_start = args[start + KEY.len()..].trim_start();
-    let Some(value_start) = value_start.strip_prefix('"') else {
-        return Vec::new();
-    };
-
-    let mut patch_text = String::new();
-    let mut chars = value_start.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '"' {
-            break;
-        }
-        if ch != '\\' {
-            patch_text.push(ch);
-            continue;
-        }
-
-        match chars.next() {
-            Some('n') => patch_text.push('\n'),
-            Some('r') => patch_text.push('\r'),
-            Some('t') => patch_text.push('\t'),
-            Some('"') => patch_text.push('"'),
-            Some('\\') => patch_text.push('\\'),
-            Some('b') => patch_text.push('\u{0008}'),
-            Some('f') => patch_text.push('\u{000C}'),
-            Some('u') => {
-                let hex: String = chars.by_ref().take(4).collect();
-                if let Ok(codepoint) = u32::from_str_radix(&hex, 16)
-                    && let Some(decoded) = char::from_u32(codepoint)
-                {
-                    patch_text.push(decoded);
-                }
+            b'"' => return Some(out),
+            _ => {
+                let ch = rest[i..].chars().next().unwrap_or('\0');
+                out.push(ch);
+                i += ch.len_utf8();
             }
-            Some(other) => patch_text.push(other),
-            None => break,
         }
     }
-
-    patch_file_paths(&patch_text)
-}
-
-pub(super) fn patch_file_paths(patch_text: &str) -> Vec<String> {
-    patch_text
-        .lines()
-        .filter_map(|line| {
-            let trimmed = line.trim();
-            trimmed
-                .strip_prefix("*** Add File: ")
-                .or_else(|| trimmed.strip_prefix("*** Update File: "))
-                .or_else(|| trimmed.strip_prefix("*** Delete File: "))
-        })
-        .map(str::to_string)
-        .collect()
+    Some(out)
 }
 
 pub(crate) fn tool_call_arguments_are_complete(arguments: &str) -> bool {

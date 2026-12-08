@@ -70,6 +70,8 @@ pub struct ToolRegistry {
     web_search_config: WebSearchConfig,
     auth_store: AuthStore,
     max_output_bytes: usize,
+    edit_config: tidev_config::EditConfig,
+    edit_stores: Arc<Mutex<HashMap<Uuid, Arc<Mutex<tidev_tools::builtin::edit::EditStore>>>>>,
     mcp: McpManager,
     code_mode_exposure: CodeModeExposure,
     code_mode_runtime: Arc<CodeModeRuntime>,
@@ -86,6 +88,7 @@ impl ToolRegistry {
         web_search_config: WebSearchConfig,
         auth_store: AuthStore,
         max_output_bytes: usize,
+        edit_config: tidev_config::EditConfig,
         mcp: McpManager,
         code_mode: &CodeModeConfig,
     ) -> Self {
@@ -102,6 +105,8 @@ impl ToolRegistry {
             web_search_config,
             auth_store,
             max_output_bytes,
+            edit_config,
+            edit_stores: Arc::new(Mutex::new(HashMap::new())),
             mcp,
             code_mode_exposure: code_mode.exposure,
             code_mode_runtime: Arc::new(runtime),
@@ -126,6 +131,7 @@ impl ToolRegistry {
         mode: Mode,
         allow_outside: bool,
         sensitive_file_approved: bool,
+        model: &ActiveModel,
         cancel: &CancellationToken,
         event_tx: Option<UnboundedSender<ShellOutput>>,
     ) -> ToolExecutionResult {
@@ -158,6 +164,8 @@ impl ToolRegistry {
         }
 
         // Built-in tool dispatch.
+        let edit_mode =
+            crate::edit_mode::resolve_edit_mode(&self.edit_config, model).unwrap_or_default();
         let ctx = tidev_tools::ToolContext {
             workspace_root: &self.workspace_root,
             config_dir: &self.config_dir,
@@ -173,6 +181,8 @@ impl ToolRegistry {
             auth_store: &self.auth_store,
             event_tx,
             instruction_sources: Some(Arc::new(Mutex::new(Vec::new()))),
+            edit_mode,
+            edit_store: self.edit_store_for(session_id),
         };
         let source_sink = ctx.instruction_sources.clone().expect("source sink");
         let result = execute_tool_call(&ctx, call, cancel).await;
@@ -197,9 +207,25 @@ impl ToolRegistry {
             .unwrap_or_default()
     }
 
+    /// Per-session edit store (snapshots, tags, clipboard for hashline).
+    pub fn edit_store_for(
+        &self,
+        session_id: Uuid,
+    ) -> Arc<Mutex<tidev_tools::builtin::edit::EditStore>> {
+        self.edit_stores
+            .lock()
+            .expect("edit stores lock")
+            .entry(session_id)
+            .or_default()
+            .clone()
+    }
+
     /// Return all available tool definitions, including the fixed MCP router.
     pub fn definitions(&self) -> Vec<ToolDefinition> {
-        let ordinary = self.ordinary_definitions();
+        let mut ordinary = self.ordinary_definitions();
+        if let Some(mode) = tidev_tools::builtin::edit::EditMode::parse(&self.edit_config.mode) {
+            ordinary.push(tidev_tools::builtin::edit::definition(mode));
+        }
         match self.code_mode_exposure {
             CodeModeExposure::Off => ordinary,
             CodeModeExposure::On => {
@@ -213,9 +239,9 @@ impl ToolRegistry {
 
     /// Return tool definitions filtered for the given model.
     ///
-    /// GPT models (gpt-4o, gpt-4o-mini, gpt-5, gpt-6, etc.) receive `apply_patch` but
-    /// not `write`/`edit`. All other models (Claude, DeepSeek, Gemini, GPT-4,
-    /// any OSS model) receive `write`/`edit` but not `apply_patch`.
+    /// The edit tool is exposed in the mode resolved for `model`
+    /// ([`crate::edit_mode::resolve_edit_mode`]); `edit.mode = none` removes
+    /// it. All other definitions are model-independent.
     ///
     /// The fixed MCP router definitions are included regardless of current
     /// server connection state.
@@ -254,10 +280,8 @@ impl ToolRegistry {
 
     fn ordinary_definitions_for_model(&self, model: &ActiveModel) -> Vec<ToolDefinition> {
         let mut definitions = self.ordinary_definitions();
-        if model.use_apply_patch() {
-            definitions.retain(|d| d.name != "edit" && d.name != "write");
-        } else {
-            definitions.retain(|d| d.name != "apply_patch");
+        if let Some(mode) = crate::edit_mode::resolve_edit_mode(&self.edit_config, model) {
+            definitions.push(tidev_tools::builtin::edit::definition(mode));
         }
         definitions
     }
@@ -271,11 +295,8 @@ impl ToolRegistry {
         });
         definitions.extend(self.mcp.available_definitions(mode));
 
-        if model.use_apply_patch() {
-            definitions
-                .retain(|definition| definition.name != "edit" && definition.name != "write");
-        } else {
-            definitions.retain(|definition| definition.name != "apply_patch");
+        if let Some(mode) = crate::edit_mode::resolve_edit_mode(&self.edit_config, model) {
+            definitions.push(tidev_tools::builtin::edit::definition(mode));
         }
 
         definitions.retain(|definition| {
@@ -402,6 +423,7 @@ impl ToolRegistry {
         mode: Mode,
         allow_outside: bool,
         sensitive_file_approved: bool,
+        model: &ActiveModel,
         cancel: &CancellationToken,
         event_tx: Option<AgentEventSender>,
         stream_shell: bool,
@@ -414,6 +436,7 @@ impl ToolRegistry {
             mode,
             allow_outside,
             sensitive_file_approved,
+            model,
             cancel,
             event_tx,
             stream_shell,
@@ -645,6 +668,7 @@ mod tests {
             WebSearchConfig::default(),
             AuthStore::default(),
             0,
+            tidev_config::EditConfig::default(),
             mcp,
             &CodeModeConfig::default(),
         )

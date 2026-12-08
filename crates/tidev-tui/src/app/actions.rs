@@ -80,6 +80,12 @@ fn apply_setting_change(
             config.ui.collapse_diffs = value;
             true
         }
+        (SettingKey::EditMode, SettingValue::Choice(value))
+            if value == "none" || tidev_tools::builtin::edit::EditMode::parse(&value).is_some() =>
+        {
+            config.edit.mode = value;
+            true
+        }
         (SettingKey::SendWhileBusy, SettingValue::Choice(value)) => match value.as_str() {
             "queue" => {
                 config.ui.send_while_busy = tidev_config::SendWhileBusy::Queue;
