@@ -87,6 +87,10 @@ struct Cli {
 #[derive(clap::Subcommand, Debug)]
 enum Command {
     /// Start the TUI (default when no subcommand is given)
+    #[cfg(feature = "tui")]
+    Tui,
+    /// Start the TUI (not enabled in this build)
+    #[cfg(not(feature = "tui"))]
     Tui,
 
     /// Run one agent session without starting the TUI
@@ -110,9 +114,29 @@ enum Command {
 
     // ── Session portability ─────────────────────────────────────────
     /// Start as an ACP agent over stdio
+    #[cfg(feature = "acp")]
+    Acp,
+    /// Start as an ACP agent over stdio (not enabled in this build)
+    #[cfg(not(feature = "acp"))]
     Acp,
 
     /// Start the Web frontend and API server
+    #[cfg(feature = "web")]
+    Web {
+        /// Bind address (defaults to 127.0.0.1)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// Listen port (defaults to 26502)
+        #[arg(long, default_value_t = 26502)]
+        port: u16,
+
+        /// Workspace root (defaults to the current directory)
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Start the Web frontend and API server (not enabled in this build)
+    #[cfg(not(feature = "web"))]
     Web {
         /// Bind address (defaults to 127.0.0.1)
         #[arg(long, default_value = "127.0.0.1")]
@@ -426,27 +450,20 @@ enum SessionCommand {
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
-        None => tidev_tui::run().await,
-        Some(Command::Tui) => tidev_tui::run().await,
+        None => default_action().await,
+        Some(Command::Tui) => run_tui().await,
         Some(Command::Run {
             workspace,
             instruction,
             instruction_file,
             stdin,
         }) => headless::run(workspace, instruction, instruction_file, stdin).await,
-        Some(Command::Acp) => tidev_acp::run_acp_agent().await,
+        Some(Command::Acp) => run_acp().await,
         Some(Command::Web {
             host,
             port,
             workspace,
-        }) => {
-            tidev_web::run(tidev_web::WebOptions {
-                host,
-                port,
-                workspace,
-            })
-            .await
-        }
+        }) => run_web(host, port, workspace).await,
 
         // ── Export ──────────────────────────────────────────────
         Some(Command::Export {
@@ -562,6 +579,64 @@ async fn main() -> Result<()> {
     }
 }
 
+// ── Frontend entry points (feature-gated) ────────────────────────────
+
+#[cfg(feature = "tui")]
+async fn default_action() -> Result<()> {
+    tidev_tui::run().await
+}
+
+#[cfg(not(feature = "tui"))]
+async fn default_action() -> Result<()> {
+    anyhow::bail!(
+        "`tidev` with no subcommand defaults to `tidev tui`, \
+         but this build was compiled without the `tui` feature"
+    )
+}
+
+#[cfg(feature = "tui")]
+async fn run_tui() -> Result<()> {
+    tidev_tui::run().await
+}
+
+#[cfg(not(feature = "tui"))]
+async fn run_tui() -> Result<()> {
+    anyhow::bail!(
+        "the `tui` subcommand is not enabled in this build \
+         (compiled without the `tui` feature)"
+    )
+}
+
+#[cfg(feature = "acp")]
+async fn run_acp() -> Result<()> {
+    tidev_acp::run_acp_agent().await
+}
+
+#[cfg(not(feature = "acp"))]
+async fn run_acp() -> Result<()> {
+    anyhow::bail!(
+        "the `acp` subcommand is not enabled in this build \
+         (compiled without the `acp` feature)"
+    )
+}
+
+#[cfg(feature = "web")]
+async fn run_web(host: String, port: u16, workspace: Option<PathBuf>) -> Result<()> {
+    tidev_web::run(tidev_web::WebOptions {
+        host,
+        port,
+        workspace,
+    })
+    .await
+}
+
+#[cfg(not(feature = "web"))]
+async fn run_web(_host: String, _port: u16, _workspace: Option<PathBuf>) -> Result<()> {
+    anyhow::bail!(
+        "the `web` subcommand is not enabled in this build \
+         (compiled without the `web` feature)"
+    )
+}
 // ── Export handler (kept from the original) ──────────────────────────
 
 /// Export one or more sessions in the requested format.

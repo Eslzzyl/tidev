@@ -43,6 +43,12 @@ categories = ["development-tools", "command-line-utilities"]
 
 include = ["/src", "/README.md", "/LICENSE"]
 
+[features]
+default = ["tui", "web", "acp"]
+tui = ["dep:tidev-tui"]
+web = ["dep:tidev-web"]
+acp = ["dep:tidev-acp"]
+
 [dependencies]
 anyhow = "1"
 chrono = "0.4"
@@ -53,9 +59,9 @@ tidev-core = { path = "crates/tidev-core" }
 tidev-llm = { path = "crates/tidev-llm" }
 tidev-config = { path = "crates/tidev-config" }
 tidev-storage = { path = "crates/tidev-storage" }
-tidev-tui = { path = "crates/tidev-tui" }
-tidev-acp = { path = "crates/tidev-acp" }
-tidev-web = { path = "crates/tidev-web" }
+tidev-tui = { path = "crates/tidev-tui", optional = true }
+tidev-acp = { path = "crates/tidev-acp", optional = true }
+tidev-web = { path = "crates/tidev-web", optional = true }
 tidev-utils = { path = "crates/tidev-utils" }
 uuid = { version = "1", features = ["v4"] }
 
