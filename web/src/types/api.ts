@@ -447,7 +447,6 @@ export interface ProviderInfo {
   user_agent: string | null;
   session_header: string | null;
   models: ProviderModelInfo[];
-
 }
 
 export interface ConnectProviderRequest {
